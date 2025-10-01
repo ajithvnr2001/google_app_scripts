@@ -1,0 +1,132 @@
+/**
+ * @OnlyCurrentDoc
+ *
+ * This script organizes files and folders shared with you by creating shortcuts
+ * to them in a single folder called "Shared With Me".
+ *
+ * To use this script:
+ * 1. Open Google Drive.
+ * 2. Go to "Extensions" > "Apps Script".
+ * 3. Copy and paste this entire script into the editor, replacing any existing code.
+ * 4. Click the "Save project" icon (floppy disk).
+ * 5. Click the "Run" button to execute the `organizeSharedItems` function.
+ * 6. You will be prompted to grant permissions the first time you run it. Please allow them.
+ */
+
+/**
+ * Main function to be run by the user.
+ * It creates a destination folder and then processes shared folders and files
+ * by creating shortcuts to them.
+ */
+function organizeSharedItems() {
+  const FOLDER_NAME = "Shared With Me";
+
+  // 1. Get or create the folder where shortcuts will be stored.
+  const destFolder = getOrCreateFolder_(FOLDER_NAME);
+
+  // 2. Get the IDs of items that already have shortcuts in the destination folder
+  //    to avoid creating duplicates.
+  const existingShortcutIds = getExistingShortcutIds_(destFolder);
+  Logger.log(`Found ${existingShortcutIds.size} existing shortcuts to skip.`);
+
+  // 3. Process all shared folders.
+  processSharedItems_('folders', destFolder, existingShortcutIds);
+
+  // 4. Process all shared files.
+  processSharedItems_('files', destFolder, existingShortcutIds);
+
+  Logger.log(`Script finished. All shortcuts are in the "${FOLDER_NAME}" folder.`);
+}
+
+/**
+ * Searches for a folder by name in the user's root Drive. If it doesn't exist,
+ * it creates one.
+ * @param {string} folderName The name of the folder to find or create.
+ * @return {GoogleAppsScript.Drive.Folder} The Folder object.
+ * @private
+ */
+function getOrCreateFolder_(folderName) {
+  const folders = DriveApp.getFoldersByName(folderName);
+  if (folders.hasNext()) {
+    const folder = folders.next();
+    Logger.log(`Folder "${folderName}" already exists.`);
+    return folder;
+  } else {
+    const newFolder = DriveApp.createFolder(folderName);
+    Logger.log(`Created new folder: "${folderName}".`);
+    return newFolder;
+  }
+}
+
+/**
+ * Scans a folder for all existing shortcuts and returns a Set of the target item IDs.
+ * This is used to prevent the creation of duplicate shortcuts.
+ * @param {GoogleAppsScript.Drive.Folder} folder The folder to scan for shortcuts.
+ * @return {Set<string>} A Set containing the Google Drive IDs of the shortcut targets.
+ * @private
+ */
+function getExistingShortcutIds_(folder) {
+  const existingIds = new Set();
+  // Using the direct MIME type string is more reliable than the enum.
+  const shortcuts = folder.getFilesByType("application/vnd.google-apps.shortcut");
+
+  while (shortcuts.hasNext()) {
+    const shortcut = shortcuts.next();
+    try {
+      // Get the ID of the file or folder the shortcut points to.
+      const targetId = shortcut.getTargetId();
+      if (targetId) {
+        existingIds.add(targetId);
+      }
+    } catch (e) {
+      // This error can occur if the original item a shortcut points to has been deleted.
+      Logger.log(`Could not get target ID for a shortcut named "${shortcut.getName()}". It might be broken. Error: ${e.message}`);
+    }
+  }
+  return existingIds;
+}
+
+/**
+ * Finds shared items (files or folders) and creates shortcuts for any that don't
+ * already have one in the destination folder.
+ * @param {string} itemType The type of item to search for. Must be 'files' or 'folders'.
+ * @param {GoogleAppsScript.Drive.Folder} destFolder The folder where shortcuts will be created.
+ * @param {Set<string>} existingIds A Set of IDs for which shortcuts already exist.
+ * @private
+ */
+function processSharedItems_(itemType, destFolder, existingIds) {
+  // This query finds all items that are shared with the current user. The 'sharedWithMe'
+  // parameter is designed to find items in the "Shared with me" view, which by definition
+  // are not owned by the user. This simpler query is more reliable.
+  const query = 'sharedWithMe = true';
+  let items;
+  let createdCount = 0;
+
+  if (itemType === 'files') {
+    Logger.log("Searching for shared files...");
+    items = DriveApp.searchFiles(query);
+  } else if (itemType === 'folders') {
+    Logger.log("Searching for shared folders...");
+    items = DriveApp.searchFolders(query);
+  } else {
+    return; // Invalid item type
+  }
+
+  while (items.hasNext()) {
+    const item = items.next();
+    const itemId = item.getId();
+
+    // Check if a shortcut for this item already exists.
+    if (!existingIds.has(itemId)) {
+      try {
+        destFolder.createShortcut(itemId);
+        Logger.log(`Created shortcut for ${itemType.slice(0, -1)}: "${item.getName()}"`);
+        createdCount++;
+      } catch (e) {
+        Logger.log(`Could not create shortcut for "${item.getName()}". Error: ${e.message}`);
+      }
+    }
+  }
+  Logger.log(`Created ${createdCount} new shortcuts for shared ${itemType}.`);
+}
+

@@ -1,0 +1,190 @@
+/**
+ * @OnlyCurrentDoc
+ * This script creates and verifies a Google Drive folder hierarchy based on a spreadsheet.
+ * - Create Folder Structure: Reads paths and creates any missing folders. It is safe to re-run.
+ * - Verify Folder Structure: Audits paths against Drive and reports status without creating anything.
+ */
+
+/**
+ * Creates a custom menu in the spreadsheet when it's opened.
+ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+      .createMenu('Folder Creator')
+      .addItem('Create Folder Structure', 'createFolderHierarchy')
+      .addSeparator()
+      .addItem('Verify Folder Structure', 'verifyFolderHierarchy')
+      .addToUi();
+}
+
+/**
+ * Main function to create folders. Marks completed rows with "DONE" in column C.
+ */
+function createFolderHierarchy() {
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.alert(
+      'Create Folders?',
+      'This script will create folders and mark completed rows with "DONE" in column C. If you run it again, it will skip completed rows. Do you want to continue?',
+      ui.ButtonSet.YES_NO);
+
+  if (response !== ui.Button.YES) {
+    ui.alert('Folder creation cancelled.');
+    return;
+  }
+
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = spreadsheet.getActiveSheet();
+  const parentFolderId = "1n0jkO9cicG2pE7tp4Z3_VAbvu6rNuF1N";
+  let parentFolder;
+  try {
+    parentFolder = DriveApp.getFolderById(parentFolderId);
+    Logger.log(`Successfully accessed parent folder: "${parentFolder.getName()}"`);
+  } catch (e) {
+    Logger.log(`Fatal Error: Could not access the parent folder with ID "${parentFolderId}". Error: ${e.toString()}`);
+    ui.alert(`Execution stopped. Could not access the parent folder. Please check that the folder ID is correct and that you have editor permissions for it. Error: ${e.message}`);
+    return;
+  }
+
+  try {
+    sheet.getRange(1, 3).setValue('Status'); // Use Column C for status
+    spreadsheet.toast('Starting folder creation... Will skip completed rows.', 'Status', -1);
+    const dataRange = sheet.getDataRange();
+    const values = dataRange.getValues();
+    const totalRows = values.length - 1;
+
+    for (let i = 1; i < values.length; i++) {
+      const path = values[i][0]; // Column A: Path
+      const status = values[i][2]; // Column C: Status
+      
+      if (status === 'DONE') {
+        Logger.log(`Skipping row ${i + 1} as it is already marked DONE.`);
+        continue;
+      }
+      
+      const progressMessage = `Processing ${i} of ${totalRows}: \n${path}`;
+      spreadsheet.toast(progressMessage, 'Creating Folders...', -1);
+
+      if (!path || path.trim() === "") {
+        sheet.getRange(i + 1, 3).setValue('DONE'); // Use Column C
+        continue;
+      }
+
+      let currentFolder = parentFolder;
+      const folderNames = path.split('/').filter(name => name.trim() !== "");
+      for (const folderName of folderNames) {
+        currentFolder = getOrCreateSubFolder(currentFolder, folderName.trim());
+      }
+      
+      Logger.log(`Successfully created and verified path: ${path}`);
+      sheet.getRange(i + 1, 3).setValue('DONE'); // Use Column C
+      SpreadsheetApp.flush();
+      Logger.log(`Successfully marked row ${i + 1} as DONE.`);
+    }
+
+    spreadsheet.toast('Process complete!', 'Success!', 5);
+    ui.alert('Folder structure created successfully!');
+  } catch (e) {
+    Logger.log(`Error: ${e.toString()}`);
+    ui.alert(`An error occurred: ${e.message}`);
+  }
+}
+
+/**
+ * Main function to verify folder paths without creating them. Updates column C.
+ */
+function verifyFolderHierarchy() {
+  const ui = SpreadsheetApp.getUi();
+  const response = ui.alert(
+      'Verify Folders?',
+      'This will check all folder paths in Column A and update the status in Column C without creating any new folders. This may overwrite existing statuses. Continue?',
+      ui.ButtonSet.YES_NO);
+
+  if (response !== ui.Button.YES) {
+    ui.alert('Verification cancelled.');
+    return;
+  }
+
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = spreadsheet.getActiveSheet();
+  const parentFolderId = "1sXAqyDdKmITXPBBd7IsbN_oFrX07nG0Z";
+  let parentFolder;
+  try {
+    parentFolder = DriveApp.getFolderById(parentFolderId);
+  } catch (e) {
+    ui.alert(`Could not access the parent folder. Please check the ID and permissions. Error: ${e.message}`);
+    return;
+  }
+
+  sheet.getRange(1, 3).setValue('Status'); // Use Column C for status header
+  const dataRange = sheet.getDataRange();
+  const values = dataRange.getValues();
+  
+  spreadsheet.toast('Starting verification... Will skip previously verified rows.', 'Verification', -1);
+
+  for (let i = 1; i < values.length; i++) {
+    const path = values[i][0];
+    const existingStatus = values[i][2]; // Check current status in Column C
+
+    // --- RESUME LOGIC ---
+    // If a status already exists for this row, skip it.
+    if (existingStatus && existingStatus.toString().trim() !== "") {
+        Logger.log(`Skipping row ${i + 1} as it already has status: "${existingStatus}"`);
+        continue;
+    }
+
+    if (!path || path.trim() === "") {
+        sheet.getRange(i + 1, 3).setValue('Empty Row'); // Use Column C
+        continue;
+    }
+    
+    spreadsheet.toast(`Verifying row ${i + 1} of ${values.length - 1}: ${path}`, 'Verifying...', 10);
+    const folderNames = path.split('/').filter(name => name.trim() !== "");
+    const status = checkPathStatus(parentFolder, folderNames);
+    sheet.getRange(i + 1, 3).setValue(status); // Use Column C
+    SpreadsheetApp.flush(); // Force the sheet to update immediately for resume capability.
+  }
+  
+  spreadsheet.toast('Verification complete!', 'Success!', 5);
+  ui.alert('Verification complete. The Status column has been updated.');
+}
+
+
+/**
+ * Helper for createFolderHierarchy. Creates folder if it doesn't exist.
+ * @return {Folder} The found or newly created subfolder.
+ */
+function getOrCreateSubFolder(parentFolder, folderName) {
+  let folders = parentFolder.getFoldersByName(folderName);
+  if (folders.hasNext()) {
+    return folders.next();
+  } else {
+    parentFolder.createFolder(folderName);
+    folders = parentFolder.getFoldersByName(folderName);
+    if (folders.hasNext()) {
+      Logger.log(`Successfully created and verified folder: "${folderName}"`);
+      return folders.next();
+    } else {
+      throw new Error(`Failed to create or find folder "${folderName}" after attempting creation.`);
+    }
+  }
+}
+
+/**
+ * Helper for verifyFolderHierarchy. Checks path and returns status string.
+ * @return {string} The status: "Exists", "Partially Exists", or "Missing".
+ */
+function checkPathStatus(parentFolder, folderNames) {
+  let currentFolder = parentFolder;
+  for (let i = 0; i < folderNames.length; i++) {
+    const folderName = folderNames[i];
+    const folders = currentFolder.getFoldersByName(folderName);
+    
+    if (folders.hasNext()) {
+      currentFolder = folders.next();
+    } else {
+      return i === 0 ? 'Missing' : 'Partially Exists';
+    }
+  }
+  return 'Exists';
+}
+
